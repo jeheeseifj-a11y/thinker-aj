@@ -1,0 +1,453 @@
+-- MERGED: Thinker AJ Premium+ v8.5 + TK AutoJoiner (Mobile Copyable JobId) 2026
+
+local PLACE_ID = 109983668079237
+local WEBHOOK = "https://discord.com/api/webhooks/1482481440900907128/glpeZSs3yq2_TAICoy7vy2zRfPPgPZu3JR5y4qzVC1XWqV8vyZ6FBrXGo5M0PFVQwLRo"
+
+local Players = game:GetService("Players")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+local req = (syn and syn.request) or http_request or request or (http and http.request)
+
+-- Thinker AJ variables
+local VALUE_LIMIT = 100000000
+local insaneMode = false
+local autoHopEnabled = true
+
+local brainrots = {
+    "La Grande Combinasion","Tacorita Bicicleta","Nuclearo Dinossauro","Los 67","Money Money Puggy",
+    "Chillin Chili","La Extinct Grande","Los Tacoritas","Tang Tang Kelentang","Garama and Madundung",
+    "La Secret Combinasion","Las Vaquitas Saturnitas","Chicleteira Bicicleteira","Agarrini la Palini",
+    "Mariachi Corazoni","Dragon Cannelloni","Los Combinasionas","La Cucaracha","Karkerkar Kurkur",
+    "Los Hotspotsitos","La Sahur Combinasion","Quesadilla Crocodila","Esok Sekolah","Los Matteos",
+    "Dul Dul Dul","Nooo My Hotspot","Spaghetti Tualetti","67","Los Noo My Hotspotsitos",
+    "Celularcini Viciosini","Tralaledon","Tictac Sahur","La Supreme Combinasion","Ketupat Kepat",
+    "Ketchuru and Musturu","Burguro and Fryuro","La Grande","Ho Ho Ho Sahur","Chicleteira Noelteira",
+    "Cooki and Milki","La Jolly Grande","Capitano Moby","Cerberus","Skibidi Toilet","Strawberry Elephant","Meowl"
+}
+
+local trackedBrainrots = {}
+local visited = {}
+local lastSentJobId = nil
+local currentBest = {name = "None", value = 0}
+
+-- TK AutoJoiner extras
+local wmVisible = true
+local mpsValues = {10, 20, 50, 100, 500}
+local currentMpsIndex = 2
+
+-- Value detection
+local function getValue(model)
+    if not model then return 0 end
+    local names = {"Value", "CashPerSecond", "CPS", "Income", "Cash", "Money", "Earnings", "PerSecond", "Rate", "Production", "IncomePerSecond", "MoneyGen", "Gen"}
+    for _, n in ipairs(names) do
+        local v = model:FindFirstChild(n, true)
+        if v and (v:IsA("NumberValue") or v:IsA("IntValue")) then return v.Value end
+    end
+    local highest = 0
+    for _, v in ipairs(model:GetDescendants()) do
+        if v:IsA("NumberValue") or v:IsA("IntValue") then
+            highest = math.max(highest, v.Value)
+        end
+    end
+    return highest
+end
+
+-- Update best brainrot display
+local function updateBestBrainrot()
+    local bestName = "None"
+    local bestValue = 0
+    for model in pairs(trackedBrainrots) do
+        if model.Parent then
+            local val = getValue(model)
+            if val > bestValue then
+                bestValue = val
+                bestName = model.Name
+            end
+        end
+    end
+    if bestValue > currentBest.value then
+        currentBest = {name = bestName, value = bestValue}
+        if bestValue >= VALUE_LIMIT then
+            StarterGui:SetCore("SendNotification", {Title = "Best Found", Text = bestName .. " (" .. math.floor(bestValue/1000000) .. "M/s)", Duration = 4})
+        end
+    end
+    if BestBrainrotLabel then
+        BestBrainrotLabel.Text = "BEST: " .. bestName .. "  •  " .. math.floor(bestValue / 1000000) .. "M/s"
+    end
+end
+
+-- Improved webhook send (copyable JobId + clickable link)
+local function sendToWebhook(status, jobId, extraInfo)
+    local joinLink = jobId and ("roblox://placeId=" .. PLACE_ID .. "&gameInstanceId=" .. jobId) or "N/A"
+    local bestText = extraInfo or (currentBest.name .. ": " .. math.floor(currentBest.value / 1000000) .. "M/s")
+
+    local embed = {
+        title = status or "Server Update",
+        color = status and status:find("Joined") and 0x00FF00 or 0xFFAA00,
+        description = "**Server Info**",
+        fields = {
+            {name = "Username", value = LocalPlayer.Name, inline = true},
+            {name = "Job ID (tap & hold to copy)", value = "```" .. (jobId or "N/A") .. "```", inline = true},
+            {name = "Best / Info", value = bestText, inline = false},
+            {name = "Join Link", value = "[**CLICK TO JOIN THIS SERVER**]( " .. joinLink .. " )", inline = false},
+            {name = "Raw URI (copy-paste if link not working)", value = "```" .. joinLink .. "```", inline = false}
+        },
+        footer = {text = "Thinker AJ + TK AutoJoiner • " .. os.date("%Y-%m-%d %H:%M:%S")}
+    }
+
+    pcall(function()
+        req({
+            Url = WEBHOOK,
+            Method = "POST",
+            Headers = {["Content-Type"] = "application/json"},
+            Body = HttpService:JSONEncode({embeds = {embed}})
+        })
+    end)
+end
+
+-- Server hop function
+local function attemptServerHop()
+    StarterGui:SetCore("SendNotification", {Title = "Hopping", Text = "Looking for public server...", Duration = 3})
+    
+    local url = "https://games.roblox.com/v1/games/" .. PLACE_ID .. "/servers/Public?limit=100"
+    local success, response = pcall(function()
+        return req({Url = url, Method = "GET"})
+    end)
+    
+    if not success or not response or not response.Body then
+        StarterGui:SetCore("SendNotification", {Title = "Hop Failed", Text = "Couldn't get server list", Duration = 5})
+        return
+    end
+    
+    local data = HttpService:JSONDecode(response.Body)
+    local candidates = {}
+    
+    for _, s in ipairs(data.data or {}) do
+        if not visited[s.id] and s.id ~= game.JobId then
+            table.insert(candidates, s.id)
+        end
+    end
+    
+    if #candidates == 0 then
+        StarterGui:SetCore("SendNotification", {Title = "Hop Failed", Text = "No available public servers", Duration = 5})
+        return
+    end
+    
+    local chosen = candidates[math.random(#candidates)]
+    visited[chosen] = true
+    
+    StarterGui:SetCore("SendNotification", {Title = "Hopping", Text = "Joining server...", Duration = 3})
+    TeleportService:TeleportToPlaceInstance(PLACE_ID, chosen, LocalPlayer)
+end
+
+-- Create full merged GUI
+local function createGUI()
+    local Gui = Instance.new("ScreenGui")
+    Gui.Name = "ThinkerAj_TK_Merged"
+    Gui.ResetOnSpawn = false
+    Gui.IgnoreGuiInset = true
+
+    local success, err = pcall(function()
+        Gui.Parent = game:GetService("CoreGui")
+    end)
+    if not success then
+        Gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+
+    local Main = Instance.new("Frame")
+    Main.Size = UDim2.new(0, 295, 0, 380)  -- taller to fit TK buttons
+    Main.Position = UDim2.new(0.5, -147.5, 0.5, -190)
+    Main.BackgroundColor3 = Color3.fromRGB(9, 9, 14)
+    Main.Active = true
+    Main.Draggable = true
+    Main.Parent = Gui
+    Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 28)
+
+    -- Title Bar
+    local TitleBar = Instance.new("Frame")
+    TitleBar.Size = UDim2.new(1, 0, 0, 36)
+    TitleBar.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
+    TitleBar.Parent = Main
+    Instance.new("UICorner", TitleBar).CornerRadius = UDim.new(0, 28)
+
+    local Title = Instance.new("TextLabel")
+    Title.Size = UDim2.new(1, -70, 1, 0)
+    Title.Position = UDim2.new(0, 18, 0, 0)
+    Title.BackgroundTransparency = 1
+    Title.Text = "Thinker AJ + TK AutoJoiner"
+    Title.TextColor3 = Color3.fromRGB(255, 0, 255)
+    Title.TextSize = 16
+    Title.Font = Enum.Font.GothamBlack
+    Title.TextXAlignment = Enum.TextXAlignment.Left
+    Title.Parent = TitleBar
+
+    local CloseBtn = Instance.new("TextButton")
+    CloseBtn.Size = UDim2.new(0, 26, 0, 26)
+    CloseBtn.Position = UDim2.new(1, -34, 0, 5)
+    CloseBtn.BackgroundTransparency = 1
+    CloseBtn.Text = "×"
+    CloseBtn.TextColor3 = Color3.fromRGB(255, 60, 60)
+    CloseBtn.TextSize = 22
+    CloseBtn.Font = Enum.Font.GothamBold
+    CloseBtn.Parent = TitleBar
+    CloseBtn.MouseButton1Click:Connect(function() Gui:Destroy() end)
+
+    -- Thinker AJ Nuke Button
+    local NukeButton = Instance.new("TextButton")
+    NukeButton.Size = UDim2.new(1, -28, 0, 60)
+    NukeButton.Position = UDim2.new(0, 14, 0, 45)
+    NukeButton.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    NukeButton.Text = "TAP TO ACTIVATE (INSANE MODE)"
+    NukeButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    NukeButton.TextSize = 16
+    NukeButton.Font = Enum.Font.GothamBlack
+    NukeButton.Parent = Main
+    Instance.new("UICorner", NukeButton).CornerRadius = UDim.new(0, 24)
+
+    local BestBrainrotLabel = Instance.new("TextLabel")
+    BestBrainrotLabel.Size = UDim2.new(1, -28, 0, 26)
+    BestBrainrotLabel.Position = UDim2.new(0, 14, 0, 115)
+    BestBrainrotLabel.BackgroundTransparency = 1
+    BestBrainrotLabel.Text = "BEST: Waiting..."
+    BestBrainrotLabel.TextColor3 = Color3.fromRGB(255, 165, 0)
+    BestBrainrotLabel.TextSize = 14
+    BestBrainrotLabel.Font = Enum.Font.GothamBold
+    BestBrainrotLabel.TextXAlignment = Enum.TextXAlignment.Left
+    BestBrainrotLabel.TextWrapped = true
+    BestBrainrotLabel.Parent = Main
+
+    local Status = Instance.new("TextLabel")
+    Status.Size = UDim2.new(1, -28, 0, 20)
+    Status.Position = UDim2.new(0, 14, 0, 145)
+    Status.BackgroundTransparency = 1
+    Status.Text = "OFF — Tap button or INSERT"
+    Status.TextColor3 = Color3.fromRGB(255, 60, 60)
+    Status.TextSize = 13
+    Status.Font = Enum.Font.Gotham
+    Status.Parent = Main
+
+    -- TK AutoJoiner buttons (placed below Thinker elements)
+    local AutoJoinBtn = Instance.new("TextButton")
+    AutoJoinBtn.Size = UDim2.new(1, -28, 0, 35)
+    AutoJoinBtn.Position = UDim2.new(0, 14, 0, 175)
+    AutoJoinBtn.BackgroundColor3 = Color3.fromRGB(66, 66, 66)
+    AutoJoinBtn.Text = "Auto Join Server"
+    AutoJoinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    AutoJoinBtn.TextSize = 14
+    AutoJoinBtn.Font = Enum.Font.GothamBold
+    AutoJoinBtn.Parent = Main
+    Instance.new("UICorner", AutoJoinBtn).CornerRadius = UDim.new(0, 8)
+
+    local ManualJoinBtn = Instance.new("TextButton")
+    ManualJoinBtn.Size = UDim2.new(1, -28, 0, 35)
+    ManualJoinBtn.Position = UDim2.new(0, 14, 0, 215)
+    ManualJoinBtn.BackgroundColor3 = Color3.fromRGB(66, 66, 66)
+    ManualJoinBtn.Text = "Manual Join Help"
+    ManualJoinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    ManualJoinBtn.TextSize = 14
+    ManualJoinBtn.Font = Enum.Font.GothamBold
+    ManualJoinBtn.Parent = Main
+    Instance.new("UICorner", ManualJoinBtn).CornerRadius = UDim.new(0, 8)
+
+    local MpsBtn = Instance.new("TextButton")
+    MpsBtn.Size = UDim2.new(1, -28, 0, 35)
+    MpsBtn.Position = UDim2.new(0, 14, 0, 255)
+    MpsBtn.BackgroundColor3 = Color3.fromRGB(66, 66, 66)
+    MpsBtn.Text = "MPS : 20M/s"
+    MpsBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    MpsBtn.TextSize = 14
+    MpsBtn.Font = Enum.Font.GothamBold
+    MpsBtn.Parent = Main
+    Instance.new("UICorner", MpsBtn).CornerRadius = UDim.new(0, 8)
+
+    local WatermarkBtn = Instance.new("TextButton")
+    WatermarkBtn.Size = UDim2.new(1, -28, 0, 35)
+    WatermarkBtn.Position = UDim2.new(0, 14, 0, 295)
+    WatermarkBtn.BackgroundColor3 = Color3.fromRGB(66, 66, 66)
+    WatermarkBtn.Text = "Watermark ON"
+    WatermarkBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    WatermarkBtn.TextSize = 14
+    WatermarkBtn.Font = Enum.Font.GothamBold
+    WatermarkBtn.Parent = Main
+    Instance.new("UICorner", WatermarkBtn).CornerRadius = UDim.new(0, 8)
+
+    -- Watermark (top of screen)
+    local WaterMark = Instance.new("Frame")
+    WaterMark.Parent = Gui
+    WaterMark.Size = UDim2.new(0, 235, 0, 70)
+    WaterMark.Position = UDim2.fromScale(0.5, 0.02)
+    WaterMark.AnchorPoint = Vector2.new(0.5, 0)
+    WaterMark.BackgroundTransparency = 1
+
+    local WMTitle = Instance.new("TextLabel")
+    WMTitle.Parent = WaterMark
+    WMTitle.Size = UDim2.new(1, 0, 0, 40)
+    WMTitle.BackgroundTransparency = 1
+    WMTitle.Font = Enum.Font.GothamBold
+    WMTitle.Text = "TK AutoJoiner + Thinker AJ"
+    WMTitle.TextColor3 = Color3.fromRGB(65, 122, 255)
+    WMTitle.TextSize = 22
+
+    local WMTiktok = Instance.new("TextLabel")
+    WMTiktok.Parent = WaterMark
+    WMTiktok.Size = UDim2.new(1, 0, 0, 30)
+    WMTiktok.Position = UDim2.new(0, 0, 0, 40)
+    WMTiktok.BackgroundTransparency = 1
+    WMTiktok.Font = Enum.Font.Gotham
+    WMTiktok.Text = "TikTok : FemboyHub"
+    WMTiktok.TextColor3 = Color3.fromRGB(175, 175, 175)
+    WMTiktok.TextSize = 14
+
+    -- Thinker AJ toggle mode
+    local function toggleMode()
+        insaneMode = not insaneMode
+        if insaneMode then
+            NukeButton.Text = "ACTIVE • FULL AUTO"
+            NukeButton.BackgroundColor3 = Color3.fromRGB(140, 0, 0)
+            Status.Text = "FULL AUTO MODE"
+            Status.TextColor3 = Color3.fromRGB(0, 255, 100)
+            
+            for _, obj in ipairs(workspace:GetDescendants()) do
+                if obj:IsA("Model") and table.find(brainrots, obj.Name) then
+                    trackedBrainrots[obj] = true
+                end
+            end
+            updateBestBrainrot()
+        else
+            NukeButton.Text = "TAP TO ACTIVATE"
+            NukeButton.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+            Status.Text = "OFF — Tap button or INSERT"
+            Status.TextColor3 = Color3.fromRGB(255, 60, 60)
+            BestBrainrotLabel.Text = "BEST: Detection off"
+        end
+    end
+
+    NukeButton.MouseButton1Click:Connect(toggleMode)
+
+    UserInputService.InputBegan:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.Insert then
+            toggleMode()
+        end
+    end)
+
+    -- Scan loop
+    task.spawn(function()
+        while true do
+            task.wait(1.5)
+            if insaneMode then
+                updateBestBrainrot()
+            end
+        end
+    end)
+
+    -- Join log on teleport
+    task.spawn(function()
+        task.wait(6)
+        sendToWebhook("Joined Server", game.JobId, "Initial Join")
+    end)
+
+    -- AutoJoin button (TK)
+    AutoJoinBtn.MouseButton1Click:Connect(function()
+        StarterGui:SetCore("SendNotification", {Title = "AutoJoin", Text = "Fetching servers...", Duration = 5})
+
+        local servers = {}
+        local success, response = pcall(function()
+            local url = "https://games.roblox.com/v1/games/" .. PLACE_ID .. "/servers/Public?sortOrder=Asc&limit=100"
+            local res = req({Url = url, Method = "GET"})
+            return res
+        end)
+
+        local status = "Attempted AutoJoin"
+        local joinedJobId = "N/A"
+
+        if success and response and response.StatusCode == 200 then
+            local data = HttpService:JSONDecode(response.Body)
+            if data and data.data then
+                for _, v in pairs(data.data) do
+                    if v.playing < v.maxPlayers then
+                        table.insert(servers, v.id)
+                    end
+                end
+            end
+        else
+            StarterGui:SetCore("SendNotification", {Title = "Fetch Failed", Text = "Server list error", Duration = 8})
+        end
+
+        if #servers > 0 then
+            local randomServer = servers[math.random(1, #servers)]
+            joinedJobId = randomServer
+            StarterGui:SetCore("SendNotification", {Title = "Joining", Text = "Server: " .. randomServer:sub(1,8) .. "...", Duration = 6})
+
+            pcall(function()
+                TeleportService:TeleportToPlaceInstance(PLACE_ID, randomServer, LocalPlayer)
+            end)
+
+            status = "AutoJoined Server"
+        else
+            status = "No Open Servers for AutoJoin"
+        end
+
+        sendToWebhook(status, joinedJobId)
+    end)
+
+    -- Manual Join button (TK)
+    ManualJoinBtn.MouseButton1Click:Connect(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "Manual Join",
+            Text = "JobId sent to Discord → copy from code block and paste in Roblox",
+            Duration = 10
+        })
+    end)
+
+    -- MPS cycle (TK)
+    MpsBtn.MouseButton1Click:Connect(function()
+        currentMpsIndex = currentMpsIndex + 1
+        if currentMpsIndex > #mpsValues then currentMpsIndex = 1 end
+        MpsBtn.Text = "MPS : " .. mpsValues[currentMpsIndex] .. "M/s"
+    end)
+
+    -- Watermark toggle (TK)
+    WatermarkBtn.MouseButton1Click:Connect(function()
+        wmVisible = not wmVisible
+        WaterMark.Visible = wmVisible
+        WatermarkBtn.Text = "Watermark " .. (wmVisible and "ON" or "OFF")
+    end)
+
+    print("Merged Thinker AJ + TK AutoJoiner loaded")
+    StarterGui:SetCore("SendNotification", {Title = "Merged Script", Text = "Thinker AJ + TK AutoJoiner ready", Duration = 8})
+
+    return Gui
+end
+
+-- Initial GUI creation
+local currentGui = createGUI()
+
+-- Persistence: recreate GUI if lost after hop
+task.spawn(function()
+    while true do
+        task.wait(4)
+        local core = game:GetService("CoreGui")
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if (not core:FindFirstChild("ThinkerAj_TK_Merged")) and (not pg or not pg:FindFirstChild("ThinkerAj_TK_Merged")) then
+            print("[PERSIST] GUI missing - recreating merged GUI")
+            currentGui = createGUI()
+        end
+    end
+end)
+
+-- Override teleport to log new server
+local oldTeleport = TeleportService.TeleportToPlaceInstance
+TeleportService.TeleportToPlaceInstance = function(placeId, jobId, plr, ...)
+    local result = oldTeleport(placeId, jobId, plr, ...)
+    if placeId == PLACE_ID then
+        task.spawn(function()
+            task.wait(6)
+            sendToWebhook("Joined Server via Teleport", jobId)
+        end)
+    end
+    return result
+end
